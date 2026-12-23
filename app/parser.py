@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .devices import is_same_or_partition, is_zvol
+from .devices import is_mmc, is_same_or_partition, is_zvol
 
 from .disk_io import parse_disk_io
 from .pool_capacity import parse_capacity
@@ -357,7 +357,14 @@ def parse_pool_status_json(
 
     text_nodes = {v["name"]: v for v in fallback.get("vdevs", [])}
     for vdev in vdevs:
-        vdev["detail"] = text_nodes.get(vdev["name"], {}).get("detail", "")
+        text_node = text_nodes.get(vdev["name"], {})
+        vdev["detail"] = text_node.get("detail", "")
+        if not vdev["state"]:
+            # OpenZFS 2.4.1 omits state, guid, path and vdev_type for leaf vdevs
+            # in `zpool status -j -L`. The text status is collected with the same
+            # -P -L naming, so the state can be recovered by device name. A state
+            # that is still empty is unknown, never a failure.
+            vdev["state"] = text_node.get("state", "")
 
     return {
         "state": str(pool.get("state") or fallback.get("state") or ""),
@@ -480,6 +487,15 @@ SMART_EXIT_BITS = {
 }
 
 
+def _smart_unsupported_message(text: Any) -> bool:
+    """smartctl found no SMART-capable interface (SD/eMMC, virtio and similar).
+
+    This is a property of the device, not a failed read. Other failures, such
+    as permission errors or an unknown USB bridge, stay reported as unavailable.
+    """
+    return "unable to detect device type" in str(text or "").lower()
+
+
 def parse_smart(text: str, command_exit: int | None = None) -> dict[str, Any]:
     try:
         data = json.loads(text)
@@ -487,13 +503,16 @@ def parse_smart(text: str, command_exit: int | None = None) -> dict[str, Any]:
             raise TypeError("smartctl JSON is not an object")
     except (json.JSONDecodeError, TypeError):
         status = int(command_exit or 0)
-        return {
+        result = {
             "data_available": False,
             "command_exit": status,
             "exit_findings": [
                 label for bit, label in SMART_EXIT_BITS.items() if status & (1 << bit)
             ],
         }
+        if _smart_unsupported_message(text):
+            result["not_supported"] = True
+        return result
 
     embedded_exit = ((data.get("smartctl") or {}).get("exit_status"))
     status = _int(embedded_exit, int(command_exit or 0))
@@ -523,6 +542,15 @@ def parse_smart(text: str, command_exit: int | None = None) -> dict[str, Any]:
         )
     ):
         result["data_available"] = False
+        messages = (data.get("smartctl") or {}).get("messages")
+        if _smart_unsupported_message(
+            " ".join(
+                str(item.get("string") or "")
+                for item in (messages if isinstance(messages, list) else [])
+                if isinstance(item, dict)
+            )
+        ):
+            result["not_supported"] = True
 
     temp = (data.get("temperature") or {}).get("current")
     nvme = data.get("nvme_smart_health_information_log") or {}
@@ -645,10 +673,13 @@ def build_snapshot(raw: dict[str, Any], captured_at: datetime | None = None) -> 
             parsed_json = parse_pool_status_json(
                 json_result.get("stdout", ""), name, text
             )
+            # Structured status is only trusted when every vdev has a state;
+            # otherwise the text status below is used for the whole pool.
             json_valid = bool(
                 parsed_json
                 and parsed_json.get("state")
                 and parsed_json.get("vdevs")
+                and all(vdev.get("state") for vdev in parsed_json["vdevs"])
             )
 
         parsed_text = None
@@ -751,6 +782,9 @@ def build_snapshot(raw: dict[str, Any], captured_at: datetime | None = None) -> 
         smart_result = smart_map.get(disk["path"])
         if is_zvol(disk):
             smart = {"data_available": False, "not_applicable": True}
+        elif is_mmc(disk):
+            # No SMART interface: never sampled, never a collection error.
+            smart = {"data_available": False, "not_supported": True}
         elif smart_sampled and disk["path"] in smart_deferred and not smart_result:
             # Deadline-deferred: treated like an unsampled cycle so the last
             # known SMART data is carried forward as stale, not as a failure.
@@ -813,6 +847,9 @@ def build_snapshot(raw: dict[str, Any], captured_at: datetime | None = None) -> 
         for disk in disks:
             smart = disk.get("smart") or {}
             if is_zvol(disk) or (not smart and disk["path"] in smart_deferred):
+                continue
+            if smart.get("not_supported"):
+                # Unsupported is a device property, not a failed or partial read.
                 continue
             if not smart.get("data_available"):
                 subsystem = f"smart:{disk.get('serial') or disk.get('path')}"

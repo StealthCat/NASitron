@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .devices import is_zvol
+from .devices import is_zvol, smart_unsupported
 
 import base64
 import json
@@ -433,7 +433,8 @@ def evaluate_snapshot(db: Session, server: Server, snapshot: dict[str, Any]) -> 
                 )
 
             state = str(vdev.get("state") or "").upper()
-            if vdev.get("leaf") and state not in {"ONLINE", "HEALTHY", "AVAIL"}:
+            # An empty state means it was not reported, not that the vdev failed.
+            if vdev.get("leaf") and state and state not in {"ONLINE", "HEALTHY", "AVAIL"}:
                 role = str(vdev.get("role") or "data")
                 severity = "warning" if role in {"cache", "spare"} else "critical"
                 key = f"vdev.state:{name}:{ident}"
@@ -488,6 +489,11 @@ def evaluate_snapshot(db: Session, server: Server, snapshot: dict[str, Any]) -> 
             "endurance": f"drive.nvme_endurance:{ident}",
         }
 
+        if smart_unsupported(disk):
+            # No SMART interface (SD/eMMC and similar). Nothing can be read, so
+            # nothing is raised, and alerts from earlier versions are resolved.
+            resolvable_exact.update(alert_keys.values())
+            continue
         if not smart:
             # Not sampled yet (SMART not due since this drive appeared, or
             # deferred): absence of a sample is not a SMART read failure.

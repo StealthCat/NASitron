@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .devices import is_zvol
+from .devices import is_mmc, is_zvol
 
 import base64
 import fcntl
@@ -516,7 +516,13 @@ class SSHCollector:
     def _disk_paths(nodes: list[dict[str, Any]]) -> list[str]:
         paths: list[str] = []
         for node in nodes:
-            if node.get("type") == "disk" and node.get("path") and not is_zvol(node):
+            if (
+                node.get("type") == "disk"
+                and node.get("path")
+                and not is_zvol(node)
+                # SD/eMMC devices have no SMART interface; smartctl only errors.
+                and not is_mmc(node)
+            ):
                 paths.append(str(node["path"]))
             paths.extend(SSHCollector._disk_paths(node.get("children") or []))
         return sorted(set(paths))

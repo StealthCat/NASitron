@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .devices import is_zvol, device_label, drive_health
+from .devices import is_zvol, device_label, drive_health, smart_unsupported
 
 import math
 import gzip
@@ -185,7 +185,7 @@ def fmt_dt(value) -> str:
 templates.env.filters["human_bytes"] = human_bytes
 templates.env.filters["human_duration"] = human_duration
 templates.env.filters["fmt_dt"] = fmt_dt
-templates.env.globals.update(is_zvol=is_zvol, device_label=device_label, drive_health=drive_health, server_state=server_state, smart_state=smart_state,
+templates.env.globals.update(is_zvol=is_zvol, device_label=device_label, drive_health=drive_health, smart_unsupported=smart_unsupported, server_state=server_state, smart_state=smart_state,
                              pool_state=pool_state, effective_role=effective_role,
                              operation_status=operation_status, alert_target=alert_target)
 
@@ -1082,7 +1082,7 @@ def drives_index(request: Request, db: Session = Depends(get_db)):
         smart = drive.get("smart") or {}
         if smart.get("smart_passed") is False:
             failed += 1
-        elif smart.get("smart_passed") is not True:
+        elif smart.get("smart_passed") is not True and not smart_unsupported(drive):
             unknown += 1
         if drive.get("zfs_memberships"):
             assigned += 1

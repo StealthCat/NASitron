@@ -30,6 +30,14 @@ storage health: reporting, partial, stale, disabled and waiting states remain
 visible. Failed SMART can also have stale retained data. Pool ONLINE counts
 represent last-reported states, not a guarantee of current reachability.
 
+Devices with no SMART interface are shown as **SMART not supported** rather than
+unknown or failed. SD cards and eMMC storage (`mmcblk*`) are never sampled, and a
+device for which `smartctl` reports that it cannot detect the device type is
+treated the same way. Neither raises SMART alerts or marks a collection partial;
+capacity and I/O are still monitored. A vdev whose state the host does not report
+is treated as unknown, not failed: NASitron uses the text `zpool status` state
+when the JSON output omits it (as OpenZFS 2.4.1 does with resolved device paths).
+
 Charts use actual timestamps, break lines across missing collection intervals,
 show request errors and provide 1h/6h/24h/7d/30d ranges. Refresh is optional and
 pauses when the document is hidden. Each chart has a numerical summary and

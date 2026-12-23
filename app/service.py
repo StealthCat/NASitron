@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from .alerts import collection_failed, collection_recovered, evaluate_snapshot
 from .collector import SSHCollector
+from .devices import is_mmc, is_zvol
 from .metrics import store_metrics
 from .experience import update_operations
 from .models import CurrentState, Metric, Server, Snapshot, MetricRollup, MonitorEvent
@@ -150,12 +151,25 @@ def _merge_previous_subsystems(
                 continue
 
             current = disk.get("smart") or {}
+            if current.get("not_supported") or current.get("not_applicable"):
+                # A device property, not a failed read: nothing older to carry
+                # forward and nothing stale to report.
+                continue
             # Empty SMART means this drive was not sampled this cycle (SMART
             # not due, or deferred by the collection deadline).
             if not smart_sampled or not current:
-                disk["smart"] = _mark_smart_stale(old["smart"])
+                # "Not supported" was learned from smartctl on an earlier cycle
+                # and is a device property, so it is kept without going stale.
+                disk["smart"] = (
+                    dict(old["smart"])
+                    if old["smart"].get("not_supported")
+                    else _mark_smart_stale(old["smart"])
+                )
                 continue
             if not current.get("data_available"):
+                if old["smart"].get("not_supported"):
+                    # No earlier readings exist; report this failure as it is.
+                    continue
                 carried = _mark_smart_stale(old["smart"])
                 carried["data_available"] = False
                 carried["attempted_at"] = current.get("sampled_at")
@@ -269,7 +283,13 @@ def collect_server(db: Session, server_id: int) -> dict[str, Any]:
                 attempted = int(
                     snapshot.get("collection", {}).get("smart_attempted_count") or 0
                 )
-                if attempted > 0 or not snapshot.get("drives"):
+                # A host whose only block devices cannot report SMART (zvols,
+                # SD/eMMC) has nothing to attempt; the cycle is still complete.
+                smart_capable = any(
+                    not is_zvol(drive) and not is_mmc(drive)
+                    for drive in snapshot.get("drives", [])
+                )
+                if attempted > 0 or not smart_capable:
                     server.last_smart_at = now
 
             server.last_collection_seconds = time.monotonic() - started

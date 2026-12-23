@@ -117,13 +117,33 @@ def _fallback_status_with_guids(
     return parsed
 
 
+def _structured_status(
+    pool: str,
+    status_text: str,
+    json_text: str,
+) -> dict[str, Any] | None:
+    """Structured status, or None when it cannot identify every leaf vdev.
+
+    OpenZFS 2.4.1 omits guid and state for leaf vdevs in ``zpool status -j -L``.
+    Replacement needs both, so callers fall back to the text status paired
+    with ``zpool status -g``.
+    """
+    status = parse_pool_status_json(json_text, pool, status_text) if json_text else None
+    if status is None:
+        return None
+    for entry in status.get("vdevs", []):
+        if entry.get("leaf") and not (entry.get("guid") and entry.get("state")):
+            return None
+    return status
+
+
 def _failed_leaf_vdevs(
     pool: str,
     status_text: str,
     json_text: str = "",
     guid_text: str = "",
 ) -> list[dict[str, Any]]:
-    status = parse_pool_status_json(json_text, pool, status_text) if json_text else None
+    status = _structured_status(pool, status_text, json_text)
     if status is None:
         status = _fallback_status_with_guids(status_text, guid_text)
 
@@ -181,20 +201,18 @@ def _discover_with_ssh(ssh: SSHCollector) -> dict[str, Any]:
                 f"zpool status -j --json-int -P -L {quoted}",
                 timeout=20,
             )
-        if json_result.get("exit") != 0 or json_result.get("stdout_truncated"):
-            guid_result = ssh.run(f"zpool status -g {quoted}", timeout=20)
-
         statuses[pool] = text_result["stdout"]
         parsed = (
-            parse_pool_status_json(
-                json_result.get("stdout", ""),
+            _structured_status(
                 pool,
                 text_result["stdout"],
+                json_result.get("stdout", ""),
             )
             if json_result.get("exit") == 0 and not json_result.get("stdout_truncated")
             else None
         )
         if parsed is None:
+            guid_result = ssh.run(f"zpool status -g {quoted}", timeout=20)
             parsed = _fallback_status_with_guids(
                 text_result["stdout"],
                 guid_result.get("stdout", ""),
