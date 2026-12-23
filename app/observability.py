@@ -1,6 +1,6 @@
 """Read-only fleet diagnostics, physical labels and a bounded event timeline."""
 
-from .devices import is_zvol
+from .devices import drive_health, is_zvol
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,7 +25,7 @@ from .models import (
 )
 from .service import current_states
 from .settings_store import get_int, get_setting
-from .experience import server_state, smart_state
+from .experience import server_state
 
 
 def _utcnow() -> datetime:
@@ -102,7 +102,7 @@ def install(app, templates):
                         "disk": d,
                         "identity": identity,
                         "label": "ZFS virtual volume (zvol)" if is_zvol(d) else (labels.get((s.id, identity), "") or "Unlabeled"),
-                        "health": ("unknown", "SMART not applicable") if is_zvol(d) else smart_state(d.get("smart")),
+                        "health": drive_health(d),
                         "url": f"/servers/{s.id}/drive?identity="
                         + quote(identity, safe=""),
                     }
