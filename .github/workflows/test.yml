@@ -43,9 +43,15 @@ jobs:
       - name: Apply release-validation installer fixture
         if: ${{ inputs.source_ref != '' }}
         run: cp .ci-validation/tests/test_server_upgrade.py tests/test_server_upgrade.py
+      - &docker-python
+        name: Read Python version from the checked-out Dockerfile
+        id: runtime
+        run: |
+          version="$(grep -m1 -oP '^FROM python:\K[0-9]+\.[0-9]+' Dockerfile)"
+          echo "python=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ steps.runtime.outputs.python }}
       - run: pip install -r requirements-dev.txt
       - run: pip check
       - run: python -m compileall -q app tests remote
@@ -121,9 +127,10 @@ jobs:
         with:
           ref: ${{ inputs.source_ref || github.sha }}
           persist-credentials: false
+      - *docker-python
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ steps.runtime.outputs.python }}
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
